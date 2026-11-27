@@ -10,6 +10,7 @@ export interface Response<T> {
 	saveState(state: any): void
 	keepAlive(): void
 	patchConfig(patches: Patch[]): void
+	checkpoint(value: any): void
 }
 
 /**
@@ -52,6 +53,21 @@ export class ResponseStream<T> implements Response<T> {
 	patchConfig(patches: Patch[]): void {
 		this._writable.write(new RawResponse(patches, ResponseType.Config))
 	}
+
+	/**
+	 * Save a resume point for a resumable `std:account:list` run.
+	 *
+	 * The value is opaque to the SDK and the platform. If the run is interrupted, a new
+	 * attempt receives it back as `input.__checkpoint`. The checkpoint is written on the
+	 * same stream as `send()`, so every record sent before this call stays ahead of it.
+	 *
+	 * Every call is forwarded. The SDK does not throttle, validate or store checkpoints.
+	 *
+	 * @param value resume point covering only records already passed to `send()`
+	 */
+	checkpoint(value: any): void {
+		this._writable.write(new RawResponse({ value }, ResponseType.Checkpoint))
+	}
 }
 
 /**
@@ -61,7 +77,8 @@ export enum ResponseType {
 	Output = 'output',
 	State = 'state',
 	KeepAlive = 'keepAlive',
-	Config = 'config'
+	Config = 'config',
+	Checkpoint = 'checkpoint'
 }
 
 /**
@@ -132,5 +149,13 @@ export class ResponseStreamTransform<I, O> implements Response<I> {
 
 	patchConfig(patches: Patch[]): void {
 		this._inner.patchConfig(patches);
+	}
+
+	/**
+	 * Save a resume point. The value is passed through without being transformed.
+	 * @param value resume point covering only records already passed to `send()`
+	 */
+	checkpoint(value: any): void {
+		this._inner.checkpoint(value);
 	}
 }

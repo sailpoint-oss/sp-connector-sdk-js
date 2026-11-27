@@ -75,6 +75,59 @@ Use SDK provided logger to ensure log statements will include command execution 
 import {logger} from '@sailpoint/connector-sdk'
 ```
 
+### Resumable Aggregation
+
+A `std:account:list` run that is interrupted when a runtime node drains can continue from its last checkpoint instead of starting again from zero.
+
+To opt in, declare the capability in `connector-spec.json`. The platform also enables it per tenant and connector, so a connector must still work when it never receives a checkpoint.
+
+```json
+{
+    "supportsResumableAggregation": true
+}
+```
+
+Call `res.checkpoint(value)` to save a resume point. The value is any JSON value you choose. If the run is interrupted, the next attempt receives it as `input.__checkpoint`.
+
+```typescript
+type Cursor = { since?: string, after?: string }
+
+// Rule 4: check the shape, and start fresh if it doesn't parse
+const parseCursor = (value: unknown): Cursor | undefined => {
+    const cursor = value as Cursor | undefined
+    return cursor && typeof cursor.after === 'string' ? cursor : undefined
+}
+
+export const connector: Connector = createConnector()
+    .stdAccountList(async (context: Context, input: StdAccountListInput, res: Response<StdAccountListOutput>) => {
+        const resumed = parseCursor(input.__checkpoint)
+        // Rule 2: reuse the delta window of the first attempt
+        const since = resumed ? resumed.since : input.state?.lastSync
+
+        for await (const page of client.listAccounts({ since, after: resumed?.after })) {
+            for (const account of page) {
+                res.send(toOutput(account))
+            }
+            // Rule 1: checkpoint only after every record on the page was sent
+            res.checkpoint({ since, after: page[page.length - 1].id })
+        }
+    })
+```
+
+Rules for connectors:
+
+1. A checkpoint covers only records already passed to `res.send()`. Never checkpoint a page when it is fetched, only after all of its records are sent.
+2. Pin the delta window inside the checkpoint, so a resumed attempt reads the same window as the first one.
+3. Send `res.keepAlive()` while warming up after a resume, for example while re-fetching lists before the first record is sent.
+4. Check the checkpoint's shape, and start fresh if it doesn't parse.
+
+Other things to know:
+
+- Every `res.checkpoint()` call is sent. The SDK does not throttle, validate or store checkpoints, and only the latest one is used.
+- Records sent after the last checkpoint are sent again by the resumed attempt. Downstream writes are upserts, so this is safe.
+- Checkpoints are stored as plain JSON, like delta state. Do not put credentials or other secrets in them.
+- Partitioned aggregation is not supported.
+
 ### Examples
 
 See complete examples in the [examples](examples) directory.
