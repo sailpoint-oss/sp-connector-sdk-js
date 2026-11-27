@@ -87,7 +87,7 @@ To opt in, declare the capability in `connector-spec.json`. The platform also en
 }
 ```
 
-Call `res.checkpoint(value)` to save a resume point. The value is any JSON value you choose. If the run is interrupted, the next attempt receives it as `input.__checkpoint`.
+Call `res.checkpoint?.(value)` to save a resume point. The value is any JSON value you choose. If the run is interrupted, the next attempt receives it as `input.__checkpoint`. `checkpoint` is optional on the `Response` interface, so with `strict` on, call it with `?.`. The SDK always provides it at runtime.
 
 ```typescript
 type Cursor = { since?: string, after?: string }
@@ -109,7 +109,7 @@ export const connector: Connector = createConnector()
                 res.send(toOutput(account))
             }
             // Rule 1: checkpoint only after every record on the page was sent
-            res.checkpoint({ since, after: page[page.length - 1].id })
+            res.checkpoint?.({ since, after: page[page.length - 1].id })
         }
     })
 ```

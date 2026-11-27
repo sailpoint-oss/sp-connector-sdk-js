@@ -9,7 +9,6 @@ function mockResponse(): Response<any> {
 		saveState: jest.fn(),
 		keepAlive: jest.fn(),
 		patchConfig: jest.fn(),
-		checkpoint: jest.fn(),
 	}
 }
 

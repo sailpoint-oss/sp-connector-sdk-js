@@ -5,7 +5,7 @@ import { readConfig } from './config'
 import { DatasetSchema, Schema, StandardCommand } from './commands'
 import { PassThrough } from 'stream'
 import { finished } from 'stream/promises'
-import { ResponseStream, ResponseStreamTransform } from './response'
+import { Response, ResponseStream, ResponseStreamTransform } from './response'
 import { major } from 'semver'
 
 import packageJson from '../package.json'
@@ -1281,6 +1281,18 @@ describe('exec handlers', () => {
 				{ type: 'output', data: { ...account('a'), datasetId: 'ds' } },
 				{ type: 'checkpoint', data: { value: { cursor: 'a' } } },
 			])
+		})
+
+		it('should accept a Response implementation without checkpoint', () => {
+			const inner: Response<any> = {
+				send: jest.fn(),
+				saveState: jest.fn(),
+				keepAlive: jest.fn(),
+				patchConfig: jest.fn(),
+			}
+			const res = new ResponseStreamTransform<any, any>(inner, (v) => v)
+
+			expect(() => res.checkpoint({ cursor: 'a' })).not.toThrow()
 		})
 	})
 
