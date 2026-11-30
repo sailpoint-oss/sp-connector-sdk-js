@@ -79,11 +79,11 @@ import {logger} from '@sailpoint/connector-sdk'
 
 A `std:account:list` run that is interrupted when a runtime node drains can continue from its last checkpoint instead of starting again from zero.
 
-To opt in, declare the capability in `connector-spec.json`. The platform also enables it per tenant and connector, so a connector must still work when it never receives a checkpoint.
+To opt in, list the command in `resumableCommands` in `connector-spec.json`. Only `std:account:list` can be resumed for now. The platform also enables it per tenant and connector, so a connector must still work when it never receives a checkpoint.
 
 ```json
 {
-    "supportsResumableAggregation": true
+    "resumableCommands": ["std:account:list"]
 }
 ```
 
