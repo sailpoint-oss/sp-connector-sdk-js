@@ -1209,9 +1209,9 @@ describe('exec handlers', () => {
 			const connector = createConnector().stdAccountList(async (context, input, res) => {
 				res.send(account('a'))
 				res.send(account('b'))
-				res.checkpoint({ cursor: 'b' })
+				res.checkpoint?.({ cursor: 'b' })
 				res.send(account('c'))
-				res.checkpoint({ cursor: 'c' })
+				res.checkpoint?.({ cursor: 'c' })
 			})
 
 			const { frames, stream } = collectFrames()
@@ -1231,9 +1231,9 @@ describe('exec handlers', () => {
 		it('should keep checkpoint frames behind outputs still in an async after customizer', async () => {
 			const connector = createConnector().stdAccountList(async (context, input, res) => {
 				res.send(account('a'))
-				res.checkpoint({ cursor: 'a' })
+				res.checkpoint?.({ cursor: 'a' })
 				res.send(account('b'))
-				res.checkpoint({ cursor: 'b' })
+				res.checkpoint?.({ cursor: 'b' })
 			})
 
 			const afterHandler = jest.fn(async (context: Context, output: any) => {
