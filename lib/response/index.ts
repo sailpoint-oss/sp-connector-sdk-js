@@ -65,12 +65,20 @@ export class ResponseStream<T> implements Response<T> {
 	 * attempt receives it back as `input.__checkpoint`. The checkpoint is written on the
 	 * same stream as `send()`, so every record sent before this call stays ahead of it.
 	 *
-	 * Every call is forwarded. The SDK does not throttle, validate or store checkpoints.
+	 * Every call is forwarded. The SDK does not throttle or store checkpoints.
+	 *
+	 * The value is copied when this is called, so changing the object afterwards does not
+	 * change the checkpoint. It must be JSON-serialisable: a circular reference or BigInt
+	 * throws here. `undefined` is ignored and sends nothing.
 	 *
 	 * @param value resume point covering only records already passed to `send()`
 	 */
 	checkpoint(value: any): void {
-		this._writable.write(new RawResponse({ value }, ResponseType.Checkpoint))
+		if (value === undefined) {
+			return
+		}
+		const snapshot = JSON.parse(JSON.stringify(value))
+		this._writable.write(new RawResponse({ value: snapshot }, ResponseType.Checkpoint))
 	}
 }
 

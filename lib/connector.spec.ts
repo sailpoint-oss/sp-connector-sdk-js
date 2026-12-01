@@ -1256,6 +1256,54 @@ describe('exec handlers', () => {
 			expect(afterHandler).toHaveBeenCalledTimes(2)
 		})
 
+		it('should snapshot the checkpoint value at call time', async () => {
+			const connector = createConnector().stdAccountList(async (context, input, res) => {
+				const cursor = { after: 'a' }
+				res.send(account('a'))
+				res.checkpoint?.(cursor)
+				// Reuse the same object while the earlier frames are still in the after customizer
+				cursor.after = 'b'
+				res.send(account('b'))
+				res.checkpoint?.(cursor)
+			})
+
+			const customizer = createConnectorCustomizer().afterStdAccountList(async (context, output) => {
+				await new Promise((resolve) => setTimeout(resolve, 5))
+				return output
+			})
+
+			const { frames, stream } = collectFrames()
+			await connector._exec(StandardCommand.StdAccountList, MOCK_CONTEXT, {}, stream, customizer)
+			stream.end()
+			await finished(stream)
+
+			expect(frames.filter((f) => f.type === 'checkpoint')).toEqual([
+				{ type: 'checkpoint', data: { value: { after: 'a' } } },
+				{ type: 'checkpoint', data: { value: { after: 'b' } } },
+			])
+		})
+
+		it('should throw at the call site for a value that cannot be serialised', () => {
+			const res = new ResponseStream<any>(new PassThrough({ objectMode: true }))
+			const circular: any = {}
+			circular.self = circular
+
+			expect(() => res.checkpoint(circular)).toThrow(TypeError)
+			expect(() => res.checkpoint({ count: BigInt(1) })).toThrow(TypeError)
+		})
+
+		it('should ignore checkpoint(undefined)', async () => {
+			const { frames, stream } = collectFrames()
+			const res = new ResponseStream<any>(stream)
+
+			res.checkpoint(undefined)
+			res.checkpoint(null)
+			stream.end()
+			await finished(stream)
+
+			expect(frames).toEqual([{ type: 'checkpoint', data: { value: null } }])
+		})
+
 		it('should pass the resume input through to the handler', async () => {
 			let received: unknown
 			const connector = createConnector().stdAccountList(async (context, input, res) => {
