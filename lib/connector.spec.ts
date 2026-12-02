@@ -1209,9 +1209,9 @@ describe('exec handlers', () => {
 			const connector = createConnector().stdAccountList(async (context, input, res) => {
 				res.send(account('a'))
 				res.send(account('b'))
-				res.checkpoint?.({ cursor: 'b' })
+				res.checkpoint({ cursor: 'b' })
 				res.send(account('c'))
-				res.checkpoint?.({ cursor: 'c' })
+				res.checkpoint({ cursor: 'c' })
 			})
 
 			const { frames, stream } = collectFrames()
@@ -1231,9 +1231,9 @@ describe('exec handlers', () => {
 		it('should keep checkpoint frames behind outputs still in an async after customizer', async () => {
 			const connector = createConnector().stdAccountList(async (context, input, res) => {
 				res.send(account('a'))
-				res.checkpoint?.({ cursor: 'a' })
+				res.checkpoint({ cursor: 'a' })
 				res.send(account('b'))
-				res.checkpoint?.({ cursor: 'b' })
+				res.checkpoint({ cursor: 'b' })
 			})
 
 			const afterHandler = jest.fn(async (context: Context, output: any) => {
@@ -1260,11 +1260,11 @@ describe('exec handlers', () => {
 			const connector = createConnector().stdAccountList(async (context, input, res) => {
 				const cursor = { after: 'a' }
 				res.send(account('a'))
-				res.checkpoint?.(cursor)
+				res.checkpoint(cursor)
 				// Reuse the same object while the earlier frames are still in the after customizer
 				cursor.after = 'b'
 				res.send(account('b'))
-				res.checkpoint?.(cursor)
+				res.checkpoint(cursor)
 			})
 
 			const customizer = createConnectorCustomizer().afterStdAccountList(async (context, output) => {
@@ -1331,16 +1331,19 @@ describe('exec handlers', () => {
 			])
 		})
 
-		it('should accept a Response implementation without checkpoint', () => {
+		it('should call checkpoint on a custom inner Response implementation', () => {
 			const inner: Response<any> = {
 				send: jest.fn(),
 				saveState: jest.fn(),
 				keepAlive: jest.fn(),
 				patchConfig: jest.fn(),
+				checkpoint: jest.fn(),
 			}
-			const res = new ResponseStreamTransform<any, any>(inner, (v) => v)
+			const res = new ResponseStreamTransform<any, any>(inner, (v) => ({ ...v, datasetId: 'ds' }))
 
-			expect(() => res.checkpoint({ cursor: 'a' })).not.toThrow()
+			res.checkpoint({ cursor: 'a' })
+
+			expect(inner.checkpoint).toHaveBeenCalledWith({ cursor: 'a' })
 		})
 	})
 

@@ -10,11 +10,7 @@ export interface Response<T> {
 	saveState(state: any): void
 	keepAlive(): void
 	patchConfig(patches: Patch[]): void
-	/**
-	 * Optional so that existing implementations of this interface, such as test mocks,
-	 * keep compiling. The SDK's own implementations always provide it.
-	 */
-	checkpoint?(value: any): void
+	checkpoint(value: any): void
 }
 
 /**
@@ -165,10 +161,9 @@ export class ResponseStreamTransform<I, O> implements Response<I> {
 
 	/**
 	 * Save a resume point. The value is passed through without being transformed.
-	 * Does nothing if the inner response does not implement `checkpoint`.
 	 * @param value resume point covering only records already passed to `send()`
 	 */
 	checkpoint(value: any): void {
-		this._inner.checkpoint?.(value);
+		this._inner.checkpoint(value);
 	}
 }
