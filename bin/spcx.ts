@@ -5,7 +5,7 @@ import path from 'path'
 import { inspect } from 'util'
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process'
 import { Connector, ConnectorError, ConnectorErrorType, CustomizerType, _withConfig } from '../lib'
-import archiver from 'archiver'
+import { ZipFile } from 'yazl'
 import fs from 'fs'
 
 
@@ -35,20 +35,24 @@ if (!argv[0]) {
 // packageConnector packages connector files into a zip file
 function packageConnector() {
 	const zipName = process.env.npm_package_name + '-' + process.env.npm_package_version + '.zip'
-	const archive = archiver('zip', { zlib: { level: 9 }})
-	const stream = fs.createWriteStream('dist/' + zipName)
-
-	archive.file('dist/index.js', {name: 'index.js'})
-	.file('connector-spec.json', {name: 'connector-spec.json'})
-	.on('error', err => {
+	const zip = new ZipFile()
+	zip.on('error', (err: Error) => {
 		console.error('Failed to generate connector zip file', err)
 	})
-	.pipe(stream)
+	const stream = fs.createWriteStream('dist/' + zipName)
+
+	zip.addFile('dist/index.js', 'index.js', { compressionLevel: 9 })
+	zip.addFile('connector-spec.json', 'connector-spec.json', { compressionLevel: 9 })
+	zip.outputStream
+		.on('error', (err: Error) => {
+			console.error('Failed to generate connector zip file', err)
+		})
+		.pipe(stream)
 
 	stream.on('close', () => {
 		console.log('Connector zip file created under dist folder: ' + zipName)
 	})
-	archive.finalize()
+	zip.end()
 }
 
 // runDev runs a local server to invoke commands to the connector

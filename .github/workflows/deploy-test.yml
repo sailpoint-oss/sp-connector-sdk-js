@@ -1,0 +1,121 @@
+name: "Deploy test (Linux and Windows)"
+
+# Builds this SDK, uses it in a new connector made with `sail conn init`,
+# packages that connector with `spcx package`, and uploads it to the test tenant.
+# Runs on both Linux and Windows.
+
+env:
+  CLI_VERSION: "2.8.0"
+  NODE_VERSION: "18"
+  # The connector must already exist in the test tenant: sail conn create "connector-sdk-js-deploy-test"
+  CONNECTOR_ALIAS: ${{ vars.SDK_DEPLOY_TEST_CONNECTOR_ALIAS || 'connector-sdk-js-deploy-test' }}
+  PROJECT_NAME: "sdk-deploy-test"
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+# No default token permissions; each job opts in to only what it needs
+permissions: {}
+
+concurrency:
+  group: deploy-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Builds the SDK and the test connector with no secrets and a read-only token
+  build_connector:
+    name: Build connector (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: sdk
+          persist-credentials: false
+      - name: Install SailPoint CLI
+        uses: ./sdk/.github/actions/install-sail-cli
+        with:
+          version: ${{ env.CLI_VERSION }}
+      - name: Build and pack the SDK
+        working-directory: sdk
+        run: |
+          npm ci
+          npm pack --pack-destination ..
+      - name: Create connector with sail conn init
+        run: |
+          sail conn init "$PROJECT_NAME"
+          test -f "$PROJECT_NAME/package.json"
+      - name: Build and package connector with the local SDK
+        working-directory: ${{ env.PROJECT_NAME }}
+        run: |
+          npm install
+          npm install ../sailpoint-connector-sdk-*.tgz
+          npm run build
+          npx spcx package
+          ZIP="dist/$(node -p "require('./package.json').name")-$(node -p "require('./package.json').version").zip"
+          test -s "$ZIP"
+          echo "Built $ZIP"
+      - name: Upload connector zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: connector-zip-${{ matrix.os }}
+          path: ${{ env.PROJECT_NAME }}/dist/*.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  # Only job with the tenant credentials. Skipped for pull requests from forks, which get no secrets.
+  deploy_connector:
+    name: Upload connector to tenant (${{ matrix.os }})
+    needs: build_connector
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      # Upload one version at a time to the shared test connector
+      max-parallel: 1
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - name: Install SailPoint CLI
+        uses: ./.github/actions/install-sail-cli
+        with:
+          version: ${{ env.CLI_VERSION }}
+      - name: Download connector zip
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: connector-zip-${{ matrix.os }}
+          path: dist
+      - name: Upload connector with sail conn upload
+        env:
+          SAIL_BASE_URL: ${{ secrets.SDK_TEST_TENANT_BASE_URL }}
+          SAIL_CLIENT_ID: ${{ secrets.SDK_TEST_TENANT_CLIENT_ID }}
+          SAIL_CLIENT_SECRET: ${{ secrets.SDK_TEST_TENANT_CLIENT_SECRET }}
+        run: |
+          sail conn upload -c "$CONNECTOR_ALIAS" -f "$(ls dist/*.zip)"
