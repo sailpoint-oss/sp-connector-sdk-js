@@ -4,7 +4,8 @@ import { Connector, createConnector } from './connector'
 import { readConfig } from './config'
 import { DatasetSchema, Schema, StandardCommand } from './commands'
 import { PassThrough } from 'stream'
-import { ResponseStream, ResponseStreamTransform } from './response'
+import { finished } from 'stream/promises'
+import { Response, ResponseStream, ResponseStreamTransform } from './response'
 import { major } from 'semver'
 
 import packageJson from '../package.json'
@@ -1193,6 +1194,157 @@ describe('exec handlers', () => {
 			})
 		}))
 
+	})
+
+	describe('checkpoint', () => {
+		const collectFrames = () => {
+			const frames: any[] = []
+			const stream = new PassThrough({ objectMode: true }).on('data', (chunk) => frames.push(chunk))
+			return { frames, stream }
+		}
+
+		const account = (identity: string) => ({ identity, attributes: {} })
+
+		it('should write checkpoint frames in order with sent outputs', async () => {
+			const connector = createConnector().stdAccountList(async (context, input, res) => {
+				res.send(account('a'))
+				res.send(account('b'))
+				res.checkpoint({ cursor: 'b' })
+				res.send(account('c'))
+				res.checkpoint({ cursor: 'c' })
+			})
+
+			const { frames, stream } = collectFrames()
+			await connector._exec(StandardCommand.StdAccountList, MOCK_CONTEXT, {}, stream)
+			stream.end()
+			await finished(stream)
+
+			expect(frames).toEqual([
+				{ type: 'output', data: account('a') },
+				{ type: 'output', data: account('b') },
+				{ type: 'checkpoint', data: { value: { cursor: 'b' } } },
+				{ type: 'output', data: account('c') },
+				{ type: 'checkpoint', data: { value: { cursor: 'c' } } },
+			])
+		})
+
+		it('should keep checkpoint frames behind outputs still in an async after customizer', async () => {
+			const connector = createConnector().stdAccountList(async (context, input, res) => {
+				res.send(account('a'))
+				res.checkpoint({ cursor: 'a' })
+				res.send(account('b'))
+				res.checkpoint({ cursor: 'b' })
+			})
+
+			const afterHandler = jest.fn(async (context: Context, output: any) => {
+				await new Promise((resolve) => setTimeout(resolve, 5))
+				return { ...output, attributes: { customized: true } }
+			})
+			const customizer = createConnectorCustomizer().afterStdAccountList(afterHandler)
+
+			const { frames, stream } = collectFrames()
+			await connector._exec(StandardCommand.StdAccountList, MOCK_CONTEXT, {}, stream, customizer)
+			stream.end()
+			await finished(stream)
+
+			expect(frames).toEqual([
+				{ type: 'output', data: { identity: 'a', attributes: { customized: true } } },
+				{ type: 'checkpoint', data: { value: { cursor: 'a' } } },
+				{ type: 'output', data: { identity: 'b', attributes: { customized: true } } },
+				{ type: 'checkpoint', data: { value: { cursor: 'b' } } },
+			])
+			expect(afterHandler).toHaveBeenCalledTimes(2)
+		})
+
+		it('should snapshot the checkpoint value at call time', async () => {
+			const connector = createConnector().stdAccountList(async (context, input, res) => {
+				const cursor = { after: 'a' }
+				res.send(account('a'))
+				res.checkpoint(cursor)
+				// Reuse the same object while the earlier frames are still in the after customizer
+				cursor.after = 'b'
+				res.send(account('b'))
+				res.checkpoint(cursor)
+			})
+
+			const customizer = createConnectorCustomizer().afterStdAccountList(async (context, output) => {
+				await new Promise((resolve) => setTimeout(resolve, 5))
+				return output
+			})
+
+			const { frames, stream } = collectFrames()
+			await connector._exec(StandardCommand.StdAccountList, MOCK_CONTEXT, {}, stream, customizer)
+			stream.end()
+			await finished(stream)
+
+			expect(frames.filter((f) => f.type === 'checkpoint')).toEqual([
+				{ type: 'checkpoint', data: { value: { after: 'a' } } },
+				{ type: 'checkpoint', data: { value: { after: 'b' } } },
+			])
+		})
+
+		it('should throw at the call site for a value that cannot be serialised', () => {
+			const res = new ResponseStream<any>(new PassThrough({ objectMode: true }))
+			const circular: any = {}
+			circular.self = circular
+
+			expect(() => res.checkpoint(circular)).toThrow(TypeError)
+			expect(() => res.checkpoint({ count: BigInt(1) })).toThrow(TypeError)
+		})
+
+		it('should ignore checkpoint(undefined)', async () => {
+			const { frames, stream } = collectFrames()
+			const res = new ResponseStream<any>(stream)
+
+			res.checkpoint(undefined)
+			res.checkpoint(null)
+			stream.end()
+			await finished(stream)
+
+			expect(frames).toEqual([{ type: 'checkpoint', data: { value: null } }])
+		})
+
+		it('should pass the resume input through to the handler', async () => {
+			let received: unknown
+			const connector = createConnector().stdAccountList(async (context, input, res) => {
+				received = input.__checkpoint
+			})
+
+			await connector._exec(StandardCommand.StdAccountList, MOCK_CONTEXT, { __checkpoint: { cursor: 'b' } },
+				new PassThrough({ objectMode: true }))
+
+			expect(received).toEqual({ cursor: 'b' })
+		})
+
+		it('should forward checkpoint through ResponseStreamTransform without transforming it', async () => {
+			const { frames, stream } = collectFrames()
+			const res = new ResponseStreamTransform<any, any>(new ResponseStream<any>(stream), (v) => ({ ...v, datasetId: 'ds' }))
+
+			res.send(account('a'))
+			res.checkpoint({ cursor: 'a' })
+			stream.end()
+			await finished(stream)
+
+			expect(frames).toEqual([
+				{ type: 'output', data: { ...account('a'), datasetId: 'ds' } },
+				{ type: 'checkpoint', data: { value: { cursor: 'a' } } },
+			])
+		})
+
+		it('should call checkpoint on a custom inner Response implementation', () => {
+			const inner: Response<any> = {
+				send: jest.fn(),
+				saveState: jest.fn(),
+				keepAlive: jest.fn(),
+				patchConfig: jest.fn(),
+				checkpoint: jest.fn(),
+			}
+			const res = new ResponseStreamTransform<any, any>(inner, (v) => ({ ...v, datasetId: 'ds' }))
+
+			res.checkpoint({ cursor: 'a' })
+
+			expect(inner.checkpoint).toHaveBeenCalledWith({ cursor: 'a' })
+		})
 	})
 
 	it('should execute custom handler with connector request', async () => {

@@ -9,6 +9,11 @@ export type StdAccountListInput = {
 	stateful?: boolean
 	state?: CommandState
 	schema?: AccountSchema
+	/**
+	 * Value from the last `res.checkpoint()` of an interrupted attempt. Present only when a
+	 * resumable run is resumed. It is opaque: check its shape, and start fresh if it doesn't parse.
+	 */
+	__checkpoint?: unknown
 }
 
 /**
