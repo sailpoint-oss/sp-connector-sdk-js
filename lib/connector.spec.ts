@@ -931,6 +931,49 @@ describe('exec handlers', () => {
 		)
 	})
 
+	it('should execute stdResourceDeltaHandler with the saved state and lookbackDays', async () => {
+		const seen: any[] = []
+		const connector = createConnector().stdResourceDelta(async (context, input, res) => {
+			expect(res).toBeInstanceOf(ResponseStreamTransform)
+			seen.push({ datasetId: input.datasetId, state: input.state, lookbackDays: input.lookbackDays })
+		})
+
+		await connector._exec(
+			StandardCommand.StdResourceDelta,
+			MOCK_CONTEXT,
+			{ datasetId: 'audit', state: { cursor: 'c1' } },
+			new PassThrough({ objectMode: true })
+		)
+		await connector._exec(
+			StandardCommand.StdResourceDelta,
+			MOCK_CONTEXT,
+			{ datasetId: 'audit', lookbackDays: 45 },
+			new PassThrough({ objectMode: true })
+		)
+
+		expect(seen).toEqual([
+			{ datasetId: 'audit', state: { cursor: 'c1' }, lookbackDays: undefined },
+			{ datasetId: 'audit', state: undefined, lookbackDays: 45 },
+		])
+	})
+
+	it('stamps datasetId on stdResourceDelta outputs and passes saved state through', async () => {
+		const out = new PassThrough({ objectMode: true })
+		const frames: any[] = []
+		out.on('data', (chunk) => frames.push(chunk))
+		const connector = createConnector().stdResourceDelta(async (context, input, res) => {
+			res.send({ identity: 'aws:cloudtrail:1', resourceId: 'x:audit-record', attributes: {} } as any)
+			res.saveState({ cursor: 'c2' })
+		})
+
+		await connector._exec(StandardCommand.StdResourceDelta, MOCK_CONTEXT, { datasetId: 'audit' }, out)
+
+		expect(frames).toEqual([
+			{ type: 'output', data: { identity: 'aws:cloudtrail:1', resourceId: 'x:audit-record', attributes: {}, datasetId: 'audit' } },
+			{ type: 'state', data: { cursor: 'c2' } },
+		])
+	})
+
 	it('should execute stdResourceListHandler with schemas', async () => {
 		const mockSchemas: Schema[] = [
 			{

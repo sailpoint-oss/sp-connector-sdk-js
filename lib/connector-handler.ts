@@ -23,6 +23,8 @@ import {
 	StdMachineIdentityListOutput,
 	StdResourceListInput,
 	StdResourceListOutput,
+	StdResourceDeltaInput,
+	StdResourceDeltaOutput,
 	StdResourceDeleteInput,
 	StdResourceDeleteOutput,
 	StdResourceDisableInput,
@@ -300,6 +302,11 @@ export type StdResourceListHandler = (
 	context: Context,
 	input: StdResourceListInput,
 	res: Response<StdResourceListOutput>
+) => Promise<void>
+export type StdResourceDeltaHandler = (
+	context: Context,
+	input: StdResourceDeltaInput,
+	res: Response<StdResourceDeltaOutput>
 ) => Promise<void>
 export type StdResourceDeleteHandler = (
 	context: Context,
