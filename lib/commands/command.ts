@@ -16,6 +16,7 @@ export enum StandardCommand {
 	StdAgentList = 'std:agent:list',
 	StdMachineIdentityList = 'std:machine-identity:list',
 	StdResourceList = 'std:resource:list',
+	StdResourceDelta = 'std:resource:delta',
 	StdResourceDelete = 'std:resource:delete',
 	StdResourceDisable = 'std:resource:disable',
 	StdResourceEnable = 'std:resource:enable',

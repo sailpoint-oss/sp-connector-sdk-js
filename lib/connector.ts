@@ -37,6 +37,9 @@ import {
 	StdResourceDeleteHandler,
 	StdResourceDisableHandler,
 	StdResourceEnableHandler,
+	SecretScanDatasetHandlers,
+	SecretScanFullHandler,
+	SecretScanDeltaHandler,
 } from './connector-handler'
 import { StdSpecReadDefaultHandler } from './connector-spec'
 import {
@@ -55,12 +58,13 @@ import {
 	ResourceInput,
 	ResourceOutput,
 } from './commands'
-import { RawResponse, ResponseStream, ResponseType, Response, ResponseStreamTransform } from './response'
+import { RawResponse, ResponseStream, ResponseType, Response, ResponseStreamTransform, ScanResponse } from './response'
 import { Transform, TransformCallback, Writable } from 'stream'
 import { contextState } from './async-context';
 import { ConnectorCustomizer, CustomizerType as CustomizerType } from './connector-customizer'
 import { ConnectorCustomizerHandler } from './connector-customizer-handler'
 import { uniqueDatasetIds } from './dataset-ids'
+import { logger } from './logger'
 
 const SDK_VERSION = 1
 
@@ -71,9 +75,11 @@ export class Connector {
 	public static readonly SDK_VERSION = SDK_VERSION
 	private readonly _sdkVersion = Connector.SDK_VERSION
 	private readonly _handlers: Map<string, CommandHandler>
+	private readonly _scanDatasets: Map<string, SecretScanDatasetHandlers>
 
 	constructor() {
 		this._handlers = new Map<string, CommandHandler>()
+		this._scanDatasets = new Map<string, SecretScanDatasetHandlers>()
 		this.command(StandardCommand.StdSpecRead, StdSpecReadDefaultHandler)
 	}
 
@@ -481,6 +487,68 @@ export class Connector {
 	}
 
 	/**
+	 * Register a secret scan dataset: a dataset of `std:exposure` resources that is one scan target of the connector.
+	 * `std:resource:list` on the dataset runs `handlers.full` (a full scan) and `std:resource:delta` runs
+	 * `handlers.delta` (a delta scan), each with a ScanResponse and without customizers. Other datasets are not
+	 * affected: `std:resource:list` on them still runs the `stdResourceList` handler.
+	 *
+	 * Registering the same dataset again replaces its handlers.
+	 * @param datasetId the dataset id, as in the connector spec
+	 * @param handlers the full scan handler and, if the dataset supports delta scans, the delta scan handler
+	 */
+	secretScanDataset(datasetId: string, handlers: SecretScanDatasetHandlers): this {
+		if (typeof datasetId !== 'string' || datasetId === '') {
+			throw new Error('secret scan dataset id must be a non-empty string')
+		}
+		if (typeof handlers?.full !== 'function') {
+			throw new Error(`secret scan dataset ${datasetId} needs a full scan handler`)
+		}
+		if (handlers.delta !== undefined && typeof handlers.delta !== 'function') {
+			throw new Error(`secret scan dataset ${datasetId} has an invalid delta scan handler`)
+		}
+		this._scanDatasets.set(datasetId, { full: handlers.full, delta: handlers.delta })
+		return this
+	}
+
+	/**
+	 * Get the ids of the registered secret scan datasets
+	 */
+	get secretScanDatasets(): string[] {
+		return [...this._scanDatasets.keys()]
+	}
+
+	/**
+	 * The scan handler for a command, or undefined when the command is not std:resource:list or std:resource:delta on
+	 * a registered scan dataset. Throws when the dataset is a scan dataset but the input was not prepared as a secret
+	 * scan, or the dataset has no handler for the command.
+	 */
+	private secretScanHandler(
+		type: string,
+		input: any
+	): SecretScanFullHandler | SecretScanDeltaHandler | undefined {
+		if (type !== StandardCommand.StdResourceList && type !== StandardCommand.StdResourceDelta) {
+			return undefined
+		}
+		const datasetId = input?.datasetId
+		const handlers = typeof datasetId === 'string' ? this._scanDatasets.get(datasetId) : undefined
+		if (!handlers) {
+			return undefined
+		}
+		// The platform prepares a scan dataset's input (contractVersion, scan targets, state, limits, extraction) and
+		// runs it with a detection stage. Input without it comes from a platform that would run the dataset as a plain
+		// list, so it fails instead of handing content to a plain stream.
+		const contractVersion = input.contractVersion
+		if (!Number.isInteger(contractVersion) || contractVersion < 1) {
+			throw new Error(`${type} on scan dataset ${datasetId} was not prepared as a secret scan`)
+		}
+		const handler = type === StandardCommand.StdResourceList ? handlers.full : handlers.delta
+		if (!handler) {
+			throw new Error(`unsupported command: ${type} on scan dataset ${datasetId}`)
+		}
+		return handler
+	}
+
+	/**
 	 * Add a handler for a command of specified type
 	 * @param type command type
 	 * @param handler handler
@@ -507,6 +575,26 @@ export class Connector {
 		res: Writable,
 		customizer?: ConnectorCustomizer
 	): Promise<void> {
+		// Secret scans never run customizers: a before-hook would see scan input and an after-hook interceptor would both
+		// see content and break backpressure (it ignores write()'s return value). The customizer argument is ignored.
+		const scanHandler = this.secretScanHandler(type, input)
+		if (scanHandler) {
+			if (customizer) {
+				logger.warn(`customizer is not applied to ${type} on scan dataset ${input.datasetId}`)
+			}
+			const scanResponse = new ScanResponse(res, {
+				maxUnitBytes: input.maxUnitBytes,
+				maxBlobBytes: input.maxBlobBytes,
+				extraction: input.extraction,
+			})
+			try {
+				await contextState.run(context, () => scanHandler(context, input, scanResponse))
+			} finally {
+				scanResponse.dispose()
+			}
+			return
+		}
+
 		let totalTime: number = 0
 		let roCount: number = 0
 		const handler: CommandHandler | undefined = this._handlers.get(type)

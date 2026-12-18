@@ -4,11 +4,11 @@ import { Connector, createConnector } from './connector'
 import { readConfig } from './config'
 import { DatasetSchema, Schema, StandardCommand } from './commands'
 import { PassThrough } from 'stream'
-import { ResponseStream, ResponseStreamTransform } from './response'
+import { ResponseStream, ResponseStreamTransform, ScanResponse } from './response'
 import { major } from 'semver'
 
 import packageJson from '../package.json'
-import { createConnectorCustomizer } from './connector-customizer'
+import { createConnectorCustomizer, CustomizerType } from './connector-customizer'
 import {
 	Context,
 	AssumeAwsRoleRequest,
@@ -17,6 +17,7 @@ import {
 	OAuth2AccessTokenResponse,
 } from './connector-handler'
 import path from 'path'
+import { logger } from './logger'
 
 const mockFS = require('mock-fs');
 
@@ -1309,5 +1310,355 @@ describe('read config', () => {
 		} catch (e) {
 			expect(e).toStrictEqual(new Error(`unexpected runtime error: failed to parse connector config`))
 		}
+	})
+})
+
+describe('secret scan datasets', () => {
+	const DATASET = 'example:secrets-items'
+	const OTHER_DATASET = 'example:secrets-pages'
+	// What the platform sends for a scan dataset: the stored input of the scan.
+	const scanInput = {
+		datasetId: DATASET,
+		scanTargets: ['items'],
+		stateful: true as const,
+		contractVersion: 1,
+		rulesVersion: 'r1',
+	}
+	const sink = () => {
+		const frames: any[] = []
+		const stream = new PassThrough({ objectMode: true }).on('data', (f) => frames.push(f))
+		return { stream, frames }
+	}
+	const location = { type: 'T', source: 's', scanTarget: 'items', recordType: 'r', recordId: '1', field: 'f', displayId: '1', visibility: 'internal' as const }
+	const unit = (text: string) => ({ unitId: 'u1', location, content: { encoding: 'utf8' as const, text }, mimeType: 'text/plain' })
+	const deltaOnly = (delta: any) => createConnector().secretScanDataset(DATASET, { full: async () => {}, delta })
+
+	it('lists the registered scan datasets and does not register them as commands', () => {
+		const connector = createConnector()
+			.secretScanDataset(DATASET, { full: async () => {} })
+			.secretScanDataset(OTHER_DATASET, { full: async () => {}, delta: async () => {} })
+		expect(connector.secretScanDatasets).toEqual([DATASET, OTHER_DATASET])
+		expect(connector.handlers.has(StandardCommand.StdResourceList)).toBe(false)
+		expect(connector.handlers.has(StandardCommand.StdResourceDelta)).toBe(false)
+	})
+
+	it('refuses a registration without a dataset id or a full scan handler', () => {
+		expect(() => createConnector().secretScanDataset('', { full: async () => {} })).toThrow('non-empty string')
+		expect(() => createConnector().secretScanDataset(DATASET, {} as any)).toThrow(`secret scan dataset ${DATASET} needs a full scan handler`)
+		expect(() => createConnector().secretScanDataset(DATASET, { full: async () => {}, delta: 'x' as any })).toThrow('invalid delta scan handler')
+	})
+
+	it('runs std:resource:list on a scan dataset as its full scan', async () => {
+		const ran: string[] = []
+		const connector = createConnector().secretScanDataset(DATASET, {
+			full: async (context, input, res) => {
+				ran.push('full')
+				expect(res).toBeInstanceOf(ScanResponse)
+				expect((res as any).send).toBeUndefined()
+				await res.scan(unit('secret content'))
+				res.saveState({ targets: { items: { cursor: 'c' } } })
+			},
+			delta: async () => {
+				ran.push('delta')
+			},
+		})
+		const { stream, frames } = sink()
+		await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, scanInput, stream)
+		expect(ran).toEqual(['full'])
+		expect(frames.map((f) => f.type)).toEqual(['scanUnit', 'state'])
+		expect(frames[0].data.content.text).toBe('secret content')
+	})
+
+	it('runs std:resource:delta on a scan dataset as its delta scan, with the prepared input', async () => {
+		const seen: any[] = []
+		const connector = createConnector().secretScanDataset(DATASET, {
+			full: async () => {
+				seen.push('full')
+			},
+			delta: async (context, input, res) => {
+				seen.push(input)
+				expect(res).toBeInstanceOf(ScanResponse)
+				res.saveState(input.state)
+			},
+		})
+		const state = { v: 1, targets: { items: { cursor: 'c' } } }
+		const { stream, frames } = sink()
+		await connector._exec(StandardCommand.StdResourceDelta, MOCK_CONTEXT, { ...scanInput, state, maxUnits: 3, lookbackDays: 7 }, stream)
+		expect(seen).toEqual([{ ...scanInput, state, maxUnits: 3, lookbackDays: 7 }])
+		expect(frames).toEqual([{ type: 'state', data: state }])
+	})
+
+	it('passes scanTargets through as the platform sent them', async () => {
+		const targets: string[][] = []
+		const connector = createConnector().secretScanDataset(DATASET, {
+			full: async (context, input) => {
+				targets.push(input.scanTargets)
+			},
+		})
+		const { stream } = sink()
+		await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, scanInput, stream)
+		await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, { ...scanInput, scanTargets: ['other'] }, stream)
+		expect(targets).toEqual([['items'], ['other']])
+	})
+
+	it('runs std:resource:list on another dataset with the stdResourceList handler, next to scan datasets', async () => {
+		const ran: string[] = []
+		const connector = createConnector()
+			.stdResourceList(async (context, input, res) => {
+				ran.push(`list:${input.datasetId}`)
+				expect(res).not.toBeInstanceOf(ScanResponse)
+				res.send({ identity: 'g1', resourceId: 'group', attributes: {} } as any)
+			})
+			.secretScanDataset(DATASET, {
+				full: async () => {
+					ran.push('full')
+				},
+			})
+		const { stream, frames } = sink()
+		await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, { datasetId: 'example:groups' }, stream)
+		await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, scanInput, stream)
+		expect(ran).toEqual(['list:example:groups', 'full'])
+		expect(frames[0]).toEqual({ type: 'output', data: { identity: 'g1', resourceId: 'group', attributes: {}, datasetId: 'example:groups' } })
+	})
+
+	it('runs std:resource:delta on an unregistered dataset with its normal handler', async () => {
+		let ran = ''
+		const connector = createConnector()
+			.command(StandardCommand.StdResourceDelta, async (context, input, res) => {
+				ran = input.datasetId
+				expect(res).not.toBeInstanceOf(ScanResponse)
+			})
+			.secretScanDataset(DATASET, { full: async () => {}, delta: async () => {} })
+		const { stream } = sink()
+		await connector._exec(StandardCommand.StdResourceDelta, MOCK_CONTEXT, { datasetId: 'example:groups' }, stream)
+		expect(ran).toBe('example:groups')
+	})
+
+	it('fails std:resource:list on an unregistered dataset without a stdResourceList handler as unsupported', async () => {
+		const connector = createConnector().secretScanDataset(DATASET, { full: async () => {} })
+		const { stream } = sink()
+		await expect(connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, { ...scanInput, datasetId: 'example:groups' }, stream))
+			.rejects.toThrow('unsupported command: std:resource:list')
+	})
+
+	it('fails std:resource:delta on a scan dataset without a delta handler as unsupported', async () => {
+		let ran = false
+		const connector = createConnector()
+			.command(StandardCommand.StdResourceDelta, async () => {
+				ran = true
+			})
+			.secretScanDataset(DATASET, { full: async () => {} })
+		const { stream } = sink()
+		await expect(connector._exec(StandardCommand.StdResourceDelta, MOCK_CONTEXT, scanInput, stream)).rejects.toThrow(
+			`unsupported command: std:resource:delta on scan dataset ${DATASET}`
+		)
+		expect(ran).toBe(false)
+	})
+
+	it.each([
+		['missing', undefined],
+		['zero', 0],
+		['negative', -1],
+		['fractional', 1.5],
+		['a string', '1'],
+		['null', null],
+	])('refuses a scan dataset input whose contractVersion is %s', async (_name, contractVersion) => {
+		let ran = false
+		const connector = createConnector()
+			.stdResourceList(async () => {
+				ran = true
+			})
+			.secretScanDataset(DATASET, {
+				full: async () => {
+					ran = true
+				},
+				delta: async () => {
+					ran = true
+				},
+			})
+		const input: any = { ...scanInput, contractVersion }
+		if (contractVersion === undefined) {
+			delete input.contractVersion
+		}
+		const { stream, frames } = sink()
+		await expect(connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, input, stream)).rejects.toThrow(
+			`std:resource:list on scan dataset ${DATASET} was not prepared as a secret scan`
+		)
+		await expect(connector._exec(StandardCommand.StdResourceDelta, MOCK_CONTEXT, input, stream)).rejects.toThrow(
+			`std:resource:delta on scan dataset ${DATASET} was not prepared as a secret scan`
+		)
+		expect(ran).toBe(false)
+		expect(frames).toEqual([])
+	})
+
+	it('accepts a later contractVersion', async () => {
+		let ran = false
+		const connector = createConnector().secretScanDataset(DATASET, {
+			full: async () => {
+				ran = true
+			},
+		})
+		const { stream } = sink()
+		await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, { ...scanInput, contractVersion: 2 }, stream)
+		expect(ran).toBe(true)
+	})
+
+	it('never runs customizer hooks on a scan dataset and warns that the customizer is not applied', async () => {
+		const seen: string[] = []
+		const connector = createConnector().secretScanDataset(DATASET, {
+			full: async (context, input, res) => {
+				seen.push(`full:${(input as any).customized ?? false}`)
+				await res.scan(unit('secret content'))
+			},
+		})
+		const customizer = createConnectorCustomizer()
+		customizer.handlers.set(customizer.handlerKey(CustomizerType.Before, StandardCommand.StdResourceList), async (_c: any, i: any) => {
+			seen.push('before')
+			return { ...i, customized: true }
+		})
+		customizer.handlers.set(customizer.handlerKey(CustomizerType.After, StandardCommand.StdResourceList), async (_c: any, o: any) => {
+			seen.push('after')
+			return o
+		})
+		const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger)
+		try {
+			const { stream, frames } = sink()
+			await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, scanInput, stream, customizer)
+			expect(seen).toEqual(['full:false'])
+			expect(frames.map((f) => f.type)).toEqual(['scanUnit'])
+			expect(frames[0].data.content.text).toBe('secret content')
+			expect(warn).toHaveBeenCalledWith(`customizer is not applied to std:resource:list on scan dataset ${DATASET}`)
+		} finally {
+			warn.mockRestore()
+		}
+	})
+
+	it('still runs customizers on std:resource:list for other datasets', async () => {
+		const connector = createConnector()
+			.stdResourceList(async (context, input, res) => {
+				res.send({ identity: 'g1', resourceId: 'group', attributes: {} } as any)
+			})
+			.secretScanDataset(DATASET, { full: async () => {} })
+		const customizer = createConnectorCustomizer()
+		customizer.handlers.set(customizer.handlerKey(CustomizerType.After, StandardCommand.StdResourceList), async (_c: any, o: any) => ({
+			...o,
+			customized: true,
+		}))
+		const { stream, frames } = sink()
+		await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, { datasetId: 'example:groups' }, stream, customizer)
+		expect(frames[0].data.customized).toBe(true)
+	})
+
+	it('passes maxUnitBytes from the input to the ScanResponse', async () => {
+		const connector = deltaOnly(async (context: any, input: any, res: ScanResponse) => {
+			await res.scan(unit('z'.repeat(40000)))
+		})
+		const { stream, frames } = sink()
+		await connector._exec(StandardCommand.StdResourceDelta, MOCK_CONTEXT, { ...scanInput, maxUnitBytes: 16384 }, stream)
+		expect(frames.length).toBeGreaterThan(1)
+		frames.forEach((f) => expect(Buffer.byteLength(f.data.content.text)).toBeLessThanOrEqual(16384))
+	})
+
+	it('passes maxBlobBytes from the input to the ScanResponse', async () => {
+		const results: any[] = []
+		const connector = deltaOnly(async (context: any, input: any, res: ScanResponse) => {
+			for (const size of [100, 101]) {
+				results.push(
+					await res.scan({
+						unitId: `u${size}`,
+						location: { ...location, field: 'files/a/f.bin' },
+						content: { encoding: 'base64', text: Buffer.alloc(size).toString('base64') },
+						mimeType: 'application/octet-stream',
+					})
+				)
+			}
+		})
+		const { stream, frames } = sink()
+		await connector._exec(StandardCommand.StdResourceDelta, MOCK_CONTEXT, { ...scanInput, maxBlobBytes: 100 }, stream)
+		expect(results).toEqual([{ accepted: true, chunks: 1 }, { accepted: false, chunks: 0, skipped: 'oversize' }])
+		expect(frames.map((f) => f.data.sizeBytes)).toEqual([100])
+	})
+
+	it('passes extraction from the input to the ScanResponse, so files are refused when files is false', async () => {
+		const results: any[] = []
+		const connector = deltaOnly(async (context: any, input: any, res: ScanResponse) => {
+			const file = { unitId: 'u1', location: { ...location, field: 'files/a/notes.txt' }, name: 'notes.txt', mimeType: 'text/plain' }
+			results.push(await res.scanFile(file, Buffer.from('a file')))
+			results.push(await res.scanFile({ ...file, name: 'runbook.pdf', mimeType: 'application/pdf' }, Buffer.from('%PDF')))
+		})
+		const { stream, frames } = sink()
+		await connector._exec(StandardCommand.StdResourceDelta, MOCK_CONTEXT, { ...scanInput, extraction: { files: false } }, stream)
+		await connector._exec(StandardCommand.StdResourceDelta, MOCK_CONTEXT, { ...scanInput, extraction: { pdf: true } }, stream)
+		expect(results).toEqual([
+			{ accepted: false, chunks: 0, skipped: 'unlicensed' },
+			{ accepted: false, chunks: 0, skipped: 'unlicensed' },
+			{ accepted: true, chunks: 1 },
+			{ accepted: true, chunks: 1 },
+		])
+		expect(frames.map((f) => f.data.content.kind)).toEqual(['file', 'file'])
+	})
+
+	it('lets a later registration of the same dataset replace its handlers', async () => {
+		let ran = ''
+		const connector = createConnector()
+			.secretScanDataset(DATASET, {
+				full: async () => {
+					ran = 'first'
+				},
+			})
+			.secretScanDataset(DATASET, {
+				full: async () => {
+					ran = 'second'
+				},
+			})
+		const { stream } = sink()
+		await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, scanInput, stream)
+		expect(ran).toBe('second')
+	})
+
+	it('matches the dataset id exactly', async () => {
+		const connector = createConnector().secretScanDataset(DATASET, { full: async () => {} })
+		const { stream } = sink()
+		await expect(connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, { ...scanInput, datasetId: DATASET.toUpperCase() }, stream))
+			.rejects.toThrow('unsupported command: std:resource:list')
+	})
+
+	it('does not route other resource commands on a scan dataset to the scan path', async () => {
+		const connector = createConnector().secretScanDataset(DATASET, { full: async () => {} })
+		const { stream } = sink()
+		await expect(connector._exec(StandardCommand.StdResourceDelete, MOCK_CONTEXT, scanInput, stream)).rejects.toThrow(
+			'unsupported command: std:resource:delete'
+		)
+	})
+
+	it('rejects the removed secret scan command types', async () => {
+		const connector = createConnector().secretScanDataset(DATASET, { full: async () => {}, delta: async () => {} })
+		const { stream } = sink()
+		await expect(connector._exec('std:secret-scan:full', MOCK_CONTEXT, scanInput, stream)).rejects.toThrow('unsupported command: std:secret-scan:full')
+		await expect(connector._exec('std:secret-scan:delta', MOCK_CONTEXT, scanInput, stream)).rejects.toThrow('unsupported command: std:secret-scan:delta')
+	})
+
+	it('releases its stream listeners when the handler returns or throws', async () => {
+		const { stream } = sink()
+		const before = stream.listenerCount('error')
+		await createConnector()
+			.secretScanDataset(DATASET, { full: async () => {} })
+			._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, scanInput, stream)
+		await expect(
+			deltaOnly(async () => {
+				throw new Error('boom')
+			})._exec(StandardCommand.StdResourceDelta, MOCK_CONTEXT, scanInput, stream)
+		).rejects.toThrow('boom')
+		expect(stream.listenerCount('error')).toBe(before)
+	})
+
+	it('leaves customizers working for other commands', async () => {
+		const connector = createConnector().stdTestConnection(async (context, input, res) => {
+			res.send({})
+		})
+		const customizer = createConnectorCustomizer().afterStdTestConnection(async (context, output) => ({ ...output, customized: true }))
+		const { stream, frames } = sink()
+		await connector._exec(StandardCommand.StdTestConnection, MOCK_CONTEXT, {}, stream, customizer)
+		expect(frames[0]).toEqual({ type: 'output', data: { customized: true } })
 	})
 })

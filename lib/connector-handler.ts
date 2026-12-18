@@ -68,8 +68,10 @@ import {
 	StdSsfStreamVerifyOutput,
 	StdApplicationDiscoveryListInput,
 	StdApplicationDiscoveryListOutput,
+	SecretScanFullInput,
+	SecretScanDeltaInput,
 } from './commands'
-import { Response } from './response'
+import { Response, ScanResponse } from './response'
 
 /**
  * Connector context object
@@ -314,3 +316,28 @@ export type StdResourceEnableHandler = (
 	input: StdResourceEnableInput,
 	res: Response<StdResourceEnableOutput>
 ) => Promise<void>
+
+/**
+ * Handlers of a secret scan dataset (see `Connector.secretScanDataset`). They receive a ScanResponse instead of
+ * Response: content can only be handed to the runtime's detection stage through `res.scan()` and `res.scanFile()`,
+ * never sent as output.
+ */
+export type SecretScanFullHandler = (
+	context: Context,
+	input: SecretScanFullInput,
+	res: ScanResponse
+) => Promise<void>
+export type SecretScanDeltaHandler = (
+	context: Context,
+	input: SecretScanDeltaInput,
+	res: ScanResponse
+) => Promise<void>
+
+/**
+ * The handlers of a secret scan dataset: `full` runs for `std:resource:list` on the dataset, `delta` for
+ * `std:resource:delta`. A dataset without `delta` supports only full scans.
+ */
+export type SecretScanDatasetHandlers = {
+	full: SecretScanFullHandler
+	delta?: SecretScanDeltaHandler
+}
