@@ -5,13 +5,13 @@ import { AuditLogResourceInput, ResourceInput, ResourceOutput, Schema } from './
 /**
  * Input object of `std:resource:list` command
  *
- * On an audit log dataset a list is a full read: the platform never sends saved state, and `lookbackDays` says how far
- * back to read. The handler saves its new state with `res.saveState`, which a later `std:resource:delta` gets back as
- * `state`.
+ * On an audit log dataset a list reads like a delta: from the state it saved last (`res.saveState`), which comes back
+ * as `state`, or `lookbackDays` back when there is none, as when the platform re-reads the whole window.
  */
 export type StdResourceListInput = ResourceInput &
 	AuditLogResourceInput & {
 		schemas?: Schema[]
+		state?: Record<string, any>
 		lookbackDays?: number
 	}
 

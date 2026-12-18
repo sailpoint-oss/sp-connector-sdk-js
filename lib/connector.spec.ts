@@ -1031,6 +1031,22 @@ describe('exec handlers', () => {
 		])
 	})
 
+	it('passes the saved state to stdResourceList', async () => {
+		const seen: any[] = []
+		const connector = createConnector().stdResourceList(async (context, input, res) => {
+			seen.push({ state: input.state, lookbackDays: input.lookbackDays })
+		})
+
+		await connector._exec(
+			StandardCommand.StdResourceList,
+			MOCK_CONTEXT,
+			{ datasetId: 'audit', state: { cursor: 'c1' } },
+			new PassThrough({ objectMode: true })
+		)
+
+		expect(seen).toEqual([{ state: { cursor: 'c1' }, lookbackDays: undefined }])
+	})
+
 	it('should execute stdResourceListHandler with schemas', async () => {
 		const mockSchemas: Schema[] = [
 			{
