@@ -228,6 +228,17 @@ export type ResourceInput = {
 }
 
 /**
+ * Input fields the platform sets on `std:resource:list` and `std:resource:delta` when the dataset is an audit log
+ * dataset; they are absent on other datasets.
+ */
+export type AuditLogResourceInput = {
+	/** The audit log target of the dataset; always exactly one. */
+	auditTargets?: string[]
+	/** The log types of that target to read, as declared in the connector spec. */
+	logTypes?: string[]
+}
+
+/**
  * Classification of a resource object
  */
 export type ResourceClassification = 'human' | 'machine' | null
