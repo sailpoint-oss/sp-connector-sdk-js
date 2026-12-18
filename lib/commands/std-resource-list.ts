@@ -1,6 +1,6 @@
 /* Copyright (c) 2026. SailPoint Technologies, Inc. All rights reserved. */
 
-import { ResourceInput, ResourceOutput, Schema } from './command'
+import { AuditLogResourceInput, ResourceInput, ResourceOutput, Schema } from './command'
 
 /**
  * Input object of `std:resource:list` command
@@ -9,10 +9,11 @@ import { ResourceInput, ResourceOutput, Schema } from './command'
  * back to read. The handler saves its new state with `res.saveState`, which a later `std:resource:delta` gets back as
  * `state`.
  */
-export type StdResourceListInput = ResourceInput & {
-	schemas?: Schema[]
-	lookbackDays?: number
-}
+export type StdResourceListInput = ResourceInput &
+	AuditLogResourceInput & {
+		schemas?: Schema[]
+		lookbackDays?: number
+	}
 
 /**
  * Output object of `std:resource:list` command

@@ -957,6 +957,31 @@ describe('exec handlers', () => {
 		])
 	})
 
+	it('passes the audit log target and log types to stdResourceDelta, and leaves them absent elsewhere', async () => {
+		const seen: any[] = []
+		const connector = createConnector().stdResourceDelta(async (context, input, res) => {
+			seen.push({ auditTargets: input.auditTargets, logTypes: input.logTypes })
+		})
+
+		await connector._exec(
+			StandardCommand.StdResourceDelta,
+			MOCK_CONTEXT,
+			{ datasetId: 'audit', state: { cursor: 'c1' }, auditTargets: ['salesforce-audit'], logTypes: ['apiEvent'] },
+			new PassThrough({ objectMode: true })
+		)
+		await connector._exec(
+			StandardCommand.StdResourceDelta,
+			MOCK_CONTEXT,
+			{ datasetId: 'accounts' },
+			new PassThrough({ objectMode: true })
+		)
+
+		expect(seen).toEqual([
+			{ auditTargets: ['salesforce-audit'], logTypes: ['apiEvent'] },
+			{ auditTargets: undefined, logTypes: undefined },
+		])
+	})
+
 	it('stamps datasetId on stdResourceDelta outputs and passes saved state through', async () => {
 		const out = new PassThrough({ objectMode: true })
 		const frames: any[] = []
@@ -980,14 +1005,26 @@ describe('exec handlers', () => {
 		out.on('data', (chunk) => frames.push(chunk))
 		const seen: any[] = []
 		const connector = createConnector().stdResourceList(async (context, input, res) => {
-			seen.push({ datasetId: input.datasetId, lookbackDays: input.lookbackDays })
+			seen.push({
+				datasetId: input.datasetId,
+				lookbackDays: input.lookbackDays,
+				auditTargets: input.auditTargets,
+				logTypes: input.logTypes,
+			})
 			res.send({ identity: 'aws:cloudtrail:1', resourceId: 'x:audit-record', attributes: {} } as any)
 			res.saveState({ cursor: 'c1' })
 		})
 
-		await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, { datasetId: 'audit', lookbackDays: 45 }, out)
+		await connector._exec(
+			StandardCommand.StdResourceList,
+			MOCK_CONTEXT,
+			{ datasetId: 'audit', lookbackDays: 45, auditTargets: ['cloudtrail'], logTypes: ['management', 'data'] },
+			out
+		)
 
-		expect(seen).toEqual([{ datasetId: 'audit', lookbackDays: 45 }])
+		expect(seen).toEqual([
+			{ datasetId: 'audit', lookbackDays: 45, auditTargets: ['cloudtrail'], logTypes: ['management', 'data'] },
+		])
 		expect(frames).toEqual([
 			{ type: 'output', data: { identity: 'aws:cloudtrail:1', resourceId: 'x:audit-record', attributes: {}, datasetId: 'audit' } },
 			{ type: 'state', data: { cursor: 'c1' } },
