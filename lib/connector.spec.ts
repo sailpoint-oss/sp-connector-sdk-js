@@ -974,6 +974,26 @@ describe('exec handlers', () => {
 		])
 	})
 
+	it('passes lookbackDays to stdResourceList and forwards the state it saves', async () => {
+		const out = new PassThrough({ objectMode: true })
+		const frames: any[] = []
+		out.on('data', (chunk) => frames.push(chunk))
+		const seen: any[] = []
+		const connector = createConnector().stdResourceList(async (context, input, res) => {
+			seen.push({ datasetId: input.datasetId, lookbackDays: input.lookbackDays })
+			res.send({ identity: 'aws:cloudtrail:1', resourceId: 'x:audit-record', attributes: {} } as any)
+			res.saveState({ cursor: 'c1' })
+		})
+
+		await connector._exec(StandardCommand.StdResourceList, MOCK_CONTEXT, { datasetId: 'audit', lookbackDays: 45 }, out)
+
+		expect(seen).toEqual([{ datasetId: 'audit', lookbackDays: 45 }])
+		expect(frames).toEqual([
+			{ type: 'output', data: { identity: 'aws:cloudtrail:1', resourceId: 'x:audit-record', attributes: {}, datasetId: 'audit' } },
+			{ type: 'state', data: { cursor: 'c1' } },
+		])
+	})
+
 	it('should execute stdResourceListHandler with schemas', async () => {
 		const mockSchemas: Schema[] = [
 			{

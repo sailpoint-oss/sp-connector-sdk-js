@@ -4,9 +4,14 @@ import { ResourceInput, ResourceOutput, Schema } from './command'
 
 /**
  * Input object of `std:resource:list` command
+ *
+ * On an audit log dataset a list is a full read: the platform never sends saved state, and `lookbackDays` says how far
+ * back to read. The handler saves its new state with `res.saveState`, which a later `std:resource:delta` gets back as
+ * `state`.
  */
 export type StdResourceListInput = ResourceInput & {
 	schemas?: Schema[]
+	lookbackDays?: number
 }
 
 /**
