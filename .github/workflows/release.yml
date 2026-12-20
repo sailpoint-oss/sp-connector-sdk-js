@@ -9,6 +9,10 @@ jobs:
   release:
     runs-on: ubuntu-latest
 
+    permissions:
+      contents: read
+      id-token: write
+
     strategy:
       matrix:
         node-version: [ '16' ]
@@ -28,8 +32,16 @@ jobs:
       - name: Set package version
         run: npm version ${{  github.ref_name }} --no-git-tag-version --allow-same-version
 
-      - name: Publish to NPM
-        uses: JS-DevTools/npm-publish@0f451a94170d1699fd50710966d48fb26194d939 # v1.4.3
+      # npm trusted publishing needs Node 22.14+ and npm 11.5.1+.
+      - name: Use Node.js 24 for publishing
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          token: ${{ secrets.NPM_TOKEN }}
-          access: public
+          node-version: 24
+
+      - name: Upgrade npm for trusted publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
+
+      - name: Publish to NPM
+        run: npm publish --provenance --access public
