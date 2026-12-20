@@ -4,6 +4,10 @@
 	"description": "JavaScript framework to build SailPoint Connectors",
 	"author": "SailPoint Technologies, Inc.",
 	"license": "Copyright (c) 2023. SailPoint Technologies, Inc. All rights reserved.",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/sailpoint-oss/sp-connector-sdk-js.git"
+	},
 	"keywords": [
 		"sailpoint",
 		"connector"
