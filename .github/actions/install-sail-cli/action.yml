@@ -1,0 +1,48 @@
+name: "Install SailPoint CLI"
+description: "Download the SailPoint CLI release for the runner OS, verify its checksum, and add it to the PATH"
+
+inputs:
+  version:
+    description: "SailPoint CLI release version, for example 2.8.0"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install SailPoint CLI (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        CLI_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        BASE="https://github.com/sailpoint-oss/sailpoint-cli/releases/download/${CLI_VERSION}"
+        PKG="sail_${CLI_VERSION}_linux_amd64.deb"
+        cd "$RUNNER_TEMP"
+        curl -fsSLO "${BASE}/${PKG}"
+        curl -fsSLO "${BASE}/sail_${CLI_VERSION}_checksums.txt"
+        grep " ${PKG}\$" "sail_${CLI_VERSION}_checksums.txt" | sha256sum --check -
+        sudo dpkg -i "$PKG"
+        sail --version
+
+    - name: Install SailPoint CLI (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        CLI_VERSION: ${{ inputs.version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $base = "https://github.com/sailpoint-oss/sailpoint-cli/releases/download/$env:CLI_VERSION"
+        $pkg = "sail_$($env:CLI_VERSION)_windows_amd64.zip"
+        $dir = Join-Path $env:RUNNER_TEMP 'sail-cli'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Invoke-WebRequest -Uri "$base/$pkg" -OutFile (Join-Path $dir $pkg)
+        Invoke-WebRequest -Uri "$base/sail_$($env:CLI_VERSION)_checksums.txt" -OutFile (Join-Path $dir 'checksums.txt')
+        $line = Get-Content (Join-Path $dir 'checksums.txt') | Where-Object { $_ -match " $([regex]::Escape($pkg))$" }
+        if (-not $line) { throw "No checksum found for $pkg" }
+        $expected = ($line -split '\s+')[0]
+        $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $dir $pkg)).Hash
+        if ($actual -ne $expected) { throw "Checksum mismatch for ${pkg}: expected $expected, got $actual" }
+        Expand-Archive -Path (Join-Path $dir $pkg) -DestinationPath $dir -Force
+        Add-Content -Path $env:GITHUB_PATH -Value $dir
+        & (Join-Path $dir 'sail.exe') --version
