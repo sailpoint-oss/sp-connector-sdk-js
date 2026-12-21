@@ -34,6 +34,7 @@ import {
 	StdSsfStreamReplaceHandler,
 	StdMachineIdentityListHandler,
 	StdResourceListHandler,
+	StdResourceDeltaHandler,
 	StdResourceDeleteHandler,
 	StdResourceDisableHandler,
 	StdResourceEnableHandler,
@@ -438,6 +439,15 @@ export class Connector {
 	 */
 	stdResourceList(handler: StdResourceListHandler): this {
 		return this.command(StandardCommand.StdResourceList, this.injectDatasetId(handler))
+	}
+
+	/**
+	 * Add a handler for 'std:resource:delta' command. It runs on every dataset that is not a secret scan dataset; the
+	 * handler saves its progress with `res.saveState` and gets it back as `input.state` on the next run.
+	 * @param handler handler
+	 */
+	stdResourceDelta(handler: StdResourceDeltaHandler): this {
+		return this.command(StandardCommand.StdResourceDelta, this.injectDatasetId(handler))
 	}
 
 	/**
